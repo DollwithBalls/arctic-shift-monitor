@@ -1,11 +1,59 @@
 {
-  "initialized": true,
-  "seen_ids": [
-    "1y81oj9",
-    "1y81o91",
-    "1y7m5mf",
-    "1y6tiar",
-    "1y3r4m3"
-  ],
-  "pending_media": []
+  "users": {
+    "ilove_foxes000": {
+      "initialized": true,
+      "seen_ids": [
+        "1y81oj9",
+        "1y81o91",
+        "1y7m5mf",
+        "1y6tiar",
+        "1y3r4m3"
+      ],
+      "pending_media": []
+    },
+    "moonn2002": {
+      "initialized": true,
+      "seen_ids": [
+        "1y7i9jn",
+        "1y0chth",
+        "1woqncs",
+        "1we8nw9",
+        "1vyy73h"
+      ],
+      "pending_media": []
+    },
+    "strange-sprinkles-72": {
+      "initialized": true,
+      "seen_ids": [
+        "1y6ibwu",
+        "1y6ialm",
+        "1y4v0s2",
+        "1xwxcuf",
+        "1xwwzaa"
+      ],
+      "pending_media": []
+    },
+    "fullpotato6944": {
+      "initialized": true,
+      "seen_ids": [
+        "1y5wzm9",
+        "1y3dvf3",
+        "1y3dphk",
+        "1y272s6",
+        "1y26r8o"
+      ],
+      "pending_media": []
+    },
+    "dollwithballs": {
+      "initialized": true,
+      "seen_ids": [
+        "1y6hpx1",
+        "1y6av24",
+        "1y6apvm",
+        "1xwhsdj",
+        "1xuyc81"
+      ],
+      "pending_media": []
+    }
+  }
 }
