@@ -98,29 +98,49 @@ def fetch_latest_posts() -> list[dict[str, Any]]:
 
 
 def fetch_latest_posts_with_retry() -> list[dict[str, Any]]:
-    """Retry Arctic Shift's transient 422 timeout/slow-down response once.
+    """Try up to three times for transient Arctic Shift errors.
 
-    Arctic Shift documents these 422 responses as sometimes temporary when the
-    backend is busy. A single delayed retry avoids hammering the API; if it
-    still fails, the account is left untouched and will be tried next schedule.
+    This means one initial attempt plus two retries. Delays increase from
+    12 to 24 seconds. If the final attempt fails, the account is left
+    untouched and will be checked again on the next scheduled workflow run.
     """
-    try:
-        return fetch_latest_posts()
-    except RuntimeError as exc:
-        message = str(exc).lower()
-        transient_422 = (
-            "arctic shift http 422" in message
-            and ("timeout" in message or "slow down" in message)
-        )
-        if not transient_422:
-            raise
-        retry_delay = 12
-        log(
-            f"Arctic Shift temporarily timed out for u/{USERNAME}; "
-            f"waiting {retry_delay}s before one retry."
-        )
-        time.sleep(retry_delay)
-        return fetch_latest_posts()
+    retry_delays = (12, 24)
+    max_attempts = 1 + len(retry_delays)
+
+    for attempt in range(1, max_attempts + 1):
+        try:
+            return fetch_latest_posts()
+        except RuntimeError as exc:
+            message = str(exc).lower()
+            transient_error = any(
+                marker in message
+                for marker in (
+                    "timeout",
+                    "timed out",
+                    "slow down",
+                    "temporary failure",
+                    "temporarily unavailable",
+                    "connection reset",
+                    "remote end closed connection",
+                    "arctic shift http 429",
+                    "arctic shift http 502",
+                    "arctic shift http 503",
+                    "arctic shift http 504",
+                )
+            )
+            if not transient_error or attempt == max_attempts:
+                raise
+
+            delay = retry_delays[attempt - 1]
+            retry_number = attempt
+            log(
+                f"Arctic Shift temporarily failed for u/{USERNAME} "
+                f"(attempt {attempt}/{max_attempts}); waiting {delay}s "
+                f"before retry {retry_number}/{len(retry_delays)}."
+            )
+            time.sleep(delay)
+
+    raise RuntimeError("Arctic Shift request failed after all attempts")
 
 
 def fetch_posts_by_ids(ids: list[str]) -> dict[str, dict[str, Any]]:
@@ -533,7 +553,7 @@ def run_monitor() -> None:
                 send_telegram(
                     f"Arctic Shift monitor is active for u/{USERNAME}.\n"
                     "Baseline saved: existing posts will not trigger alerts.\n"
-                    "Checking the newest five posts every 10 minutes. New Reddit-hosted media will be sent here."
+                    "Checking the newest five posts every 5 minutes. New Reddit-hosted media will be sent here."
                 )
                 log(f"Initial baseline saved for u/{USERNAME}: {len(posts)} post(s).")
                 continue
