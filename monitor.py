@@ -34,17 +34,18 @@ def configured_usernames() -> list[str]:
             usernames.append(username)
             seen.add(key)
     return usernames
+
+
 RESULT_LIMIT = 5
 BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
 CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "").strip()
 STATE_FILE = Path(os.getenv("MONITOR_STATE_FILE", "monitor_state.json"))
-MAX_MEDIA_BYTES = 49 * 1024 * 1024  # Leave a little room below Telegram's 50 MB bot upload limit.
+MAX_MEDIA_BYTES = 49_000_000  # Leave a little room below Telegram's 50 MB bot upload limit.
 MAX_MEDIA_FILES_PER_POST = 30
 MEDIA_RETRY_HOURS = 24
 USER_AGENT = "Mozilla/5.0 (compatible; PersonalArcticShiftMonitor/1.0)"
 API_URL = "https://arctic-shift.photon-reddit.com/api/posts/search"
 API_IDS_URL = "https://arctic-shift.photon-reddit.com/api/posts/ids"
-
 ALLOWED_MEDIA_TYPES = {
     "image/jpeg", "image/png", "image/gif", "image/webp", "image/avif",
     "image/heic", "image/heif", "image/bmp", "video/mp4", "video/webm",
@@ -196,7 +197,6 @@ def collect_media_urls(post: dict[str, Any]) -> list[str]:
             rv = media.get("reddit_video")
             if isinstance(rv, dict):
                 add(rv.get("fallback_url"))
-
     # Reddit gallery items. Prefer original-resolution source, then preview source.
     gallery = post.get("gallery_data")
     metadata = post.get("media_metadata")
@@ -212,12 +212,15 @@ def collect_media_urls(post: dict[str, Any]) -> list[str]:
                 for source_key in ("o", "s"):
                     source = detail.get(source_key)
                     if isinstance(source, dict):
-                        add(source.get("u")); add(source.get("gif")); add(source.get("mp4"))
+                        add(source.get("u"))
+                        add(source.get("gif"))
+                        add(source.get("mp4"))
                     elif isinstance(source, list):
                         for entry in source[:3]:
                             if isinstance(entry, dict):
-                                add(entry.get("u")); add(entry.get("gif")); add(entry.get("mp4"))
-
+                                add(entry.get("u"))
+                                add(entry.get("gif"))
+                                add(entry.get("mp4"))
     # Some single-image posts expose only a preview object.
     preview = post.get("preview")
     if not urls and isinstance(preview, dict):
@@ -280,7 +283,6 @@ def telegram_api(method: str, data: bytes, content_type: str) -> dict[str, Any]:
         raise RuntimeError(f"Telegram {method} failed (HTTP {exc.code}): {detail}") from exc
     except urllib.error.URLError as exc:
         raise RuntimeError(f"Could not reach Telegram: {exc.reason}") from exc
-
     try:
         result = json.loads(raw)
     except json.JSONDecodeError as exc:
@@ -346,7 +348,6 @@ def archive_post_media(post: dict[str, Any], notification_caption: str = "") -> 
         if media_likely_present(resolved):
             return {"saved": 0, "pending": True, "errors": [], "notification_sent": False}
         return None
-
     saved = 0
     errors: list[str] = []
     notification_sent = False
@@ -357,7 +358,6 @@ def archive_post_media(post: dict[str, Any], notification_caption: str = "") -> 
             data, content_type, final_url = download_media(url)
             extension = EXTENSION_BY_TYPE.get(content_type) or mimetypes.guess_extension(content_type) or ".bin"
             filename = f"{base_name}_{index:02d}{extension}"
-
             # Put the first image directly in the post notification as a Telegram photo.
             # A separate document upload below preserves the downloaded original file.
             if index == 1 and content_type.startswith("image/") and notification_caption:
@@ -367,7 +367,6 @@ def archive_post_media(post: dict[str, Any], notification_caption: str = "") -> 
                         notification_sent = True
                     except Exception as exc:
                         log(f"Inline photo send failed for post {post.get('id')}; will send text alert and archive as file: {type(exc).__name__}")
-
             # Keep the full-resolution original in Telegram as a document.
             caption = f"u/{USERNAME} | {post.get('title') or 'Reddit post'} | media {index}/{total}\n{post_link(post)}"
             send_telegram_document(data, filename, caption)
@@ -383,6 +382,26 @@ def archive_post_media(post: dict[str, Any], notification_caption: str = "") -> 
         "notification_sent": notification_sent,
     }
 
+
+def safe_archive_post_media(post: dict[str, Any], notification_caption: str = "") -> dict[str, Any] | None:
+    """Keep media-archiving exceptions from preventing a post text notification."""
+    try:
+        return archive_post_media(post, notification_caption=notification_caption)
+    except Exception as exc:
+        detail = f"{type(exc).__name__}: {str(exc)[:180]}"
+        log(f"Unexpected media-archiving error for post {post.get('id')}: {detail}")
+        try:
+            pending = media_likely_present(post)
+        except Exception:
+            pending = False
+        return {
+            "saved": 0,
+            "pending": pending,
+            "errors": [detail],
+            "notification_sent": False,
+        }
+
+
 def load_state() -> dict[str, Any]:
     """Load per-user state, migrating the old single-user format automatically."""
     if not STATE_FILE.exists():
@@ -393,7 +412,6 @@ def load_state() -> dict[str, Any]:
         raise RuntimeError(f"Could not read {STATE_FILE}: {exc}") from exc
     if not isinstance(raw, dict):
         raise RuntimeError("Monitor state is not a JSON object")
-
     users = raw.get("users")
     if isinstance(users, dict):
         cleaned: dict[str, Any] = {}
@@ -405,7 +423,6 @@ def load_state() -> dict[str, Any]:
                     "pending_media": [x for x in value.get("pending_media", []) if isinstance(x, dict)],
                 }
         return {"users": cleaned}
-
     # Older builds stored one global initialized/seen_ids/pending_media set.
     # Preserve it for the original monitored account so no baseline is lost.
     legacy = {
@@ -432,6 +449,7 @@ def load_user_state(root: dict[str, Any], username: str) -> dict[str, Any]:
 def save_user_state(root: dict[str, Any], username: str, state: dict[str, Any]) -> None:
     root.setdefault("users", {})[username.casefold()] = state
     STATE_FILE.write_text(json.dumps(root, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
 
 def format_post_time(post: dict[str, Any]) -> str:
     try:
@@ -477,7 +495,7 @@ def process_pending(state: dict[str, Any], latest: list[dict[str, Any]]) -> None
             f"Media recovered for a previously detected post by u/{USERNAME}\n"
             f"{post.get('title') or '(No title)'}\n{post_link(post)}"
         )
-        result = archive_post_media(post, notification_caption=recovered_caption)
+        result = safe_archive_post_media(post, notification_caption=recovered_caption)
         if result and result.get("saved", 0) > 0 and not result.get("pending"):
             if not result.get("notification_sent"):
                 send_telegram(
@@ -491,12 +509,12 @@ def process_pending(state: dict[str, Any], latest: list[dict[str, Any]]) -> None
             log(f"No supported Reddit-hosted media found for pending post {pid}.")
     state["pending_media"] = still_pending
 
+
 def run_monitor() -> None:
     global USERNAME
     usernames = configured_usernames()
     if not usernames:
         raise RuntimeError("No Reddit usernames configured. Set REDDIT_USERNAMES.")
-
     root_state = load_state()
     errors: list[str] = []
     for user_index, username in enumerate(usernames):
@@ -508,7 +526,6 @@ def run_monitor() -> None:
             state = load_user_state(root_state, username)
             posts = fetch_latest_posts_with_retry()
             ids = [str(p["id"]) for p in posts]
-
             if not state["initialized"]:
                 state["initialized"] = True
                 state["seen_ids"] = ids
@@ -520,12 +537,10 @@ def run_monitor() -> None:
                 )
                 log(f"Initial baseline saved for u/{USERNAME}: {len(posts)} post(s).")
                 continue
-
             process_pending(state, posts)
             known = set(state["seen_ids"])
             new_posts = [p for p in posts if str(p["id"]) not in known]
             new_posts.reverse()
-
             for post in new_posts:
                 message = (
                     f"New Reddit post by u/{USERNAME}\n"
@@ -533,10 +548,10 @@ def run_monitor() -> None:
                     f"{post.get('title') or '(No title)'}\n"
                     f"Posted: {format_post_time(post)}\n{post_link(post)}"
                 )
-                media_result = archive_post_media(post, notification_caption=message)
+                # Media failures are returned as a result, so the text alert still goes out.
+                media_result = safe_archive_post_media(post, notification_caption=message)
                 if media_result and media_result.get("pending"):
                     queue_pending(state, post)
-
                 if not (media_result and media_result.get("notification_sent")):
                     if media_result and media_result.get("saved", 0) > 0:
                         message += f"\n\nArchived {media_result['saved']} media file(s) in this Telegram channel."
@@ -548,7 +563,6 @@ def run_monitor() -> None:
                         message += "\n\nNo Reddit-hosted media was detected."
                     send_telegram(message)
                 log(f"New post detected for u/{USERNAME}: {post.get('id')}")
-
             combined = ids + state["seen_ids"]
             deduped: list[str] = []
             for pid in combined:
@@ -562,13 +576,13 @@ def run_monitor() -> None:
                 log(f"No new posts for u/{USERNAME}; checked {len(posts)} result(s).")
         except Exception as exc:
             errors.append(f"u/{username}: {type(exc).__name__}: {exc}")
-            log(f"Monitoring failed for u/{username}: {type(exc).__name__}: {str(exc)[:250]}")
-
+            log(f"Monitoring failed for u/{USERNAME}: {type(exc).__name__}: {str(exc)[:250]}")
     if errors:
         # Keep the run marked as failed so the issue is visible in Actions. The
         # workflow's state-save step uses `if: always()` so successful accounts
         # are still persisted. Failed accounts are not advanced and retry next run.
         raise RuntimeError("One or more monitored accounts failed: " + " | ".join(errors))
+
 
 def main() -> int:
     if not configured_usernames():
