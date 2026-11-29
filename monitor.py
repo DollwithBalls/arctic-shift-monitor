@@ -96,6 +96,32 @@ def fetch_latest_posts() -> list[dict[str, Any]]:
     return fetch_arctic_payload(f"{API_URL}?{params}")[:RESULT_LIMIT]
 
 
+def fetch_latest_posts_with_retry() -> list[dict[str, Any]]:
+    """Retry Arctic Shift's transient 422 timeout/slow-down response once.
+
+    Arctic Shift documents these 422 responses as sometimes temporary when the
+    backend is busy. A single delayed retry avoids hammering the API; if it
+    still fails, the account is left untouched and will be tried next schedule.
+    """
+    try:
+        return fetch_latest_posts()
+    except RuntimeError as exc:
+        message = str(exc).lower()
+        transient_422 = (
+            "arctic shift http 422" in message
+            and ("timeout" in message or "slow down" in message)
+        )
+        if not transient_422:
+            raise
+        retry_delay = 12
+        log(
+            f"Arctic Shift temporarily timed out for u/{USERNAME}; "
+            f"waiting {retry_delay}s before one retry."
+        )
+        time.sleep(retry_delay)
+        return fetch_latest_posts()
+
+
 def fetch_posts_by_ids(ids: list[str]) -> dict[str, dict[str, Any]]:
     found: dict[str, dict[str, Any]] = {}
     for i in range(0, len(ids), 100):
@@ -473,11 +499,14 @@ def run_monitor() -> None:
 
     root_state = load_state()
     errors: list[str] = []
-    for username in usernames:
+    for user_index, username in enumerate(usernames):
+        # Keep requests serial and spaced out to be considerate of Arctic Shift.
+        if user_index:
+            time.sleep(5)
         USERNAME = username
         try:
             state = load_user_state(root_state, username)
-            posts = fetch_latest_posts()
+            posts = fetch_latest_posts_with_retry()
             ids = [str(p["id"]) for p in posts]
 
             if not state["initialized"]:
@@ -536,6 +565,9 @@ def run_monitor() -> None:
             log(f"Monitoring failed for u/{username}: {type(exc).__name__}: {str(exc)[:250]}")
 
     if errors:
+        # Keep the run marked as failed so the issue is visible in Actions. The
+        # workflow's state-save step uses `if: always()` so successful accounts
+        # are still persisted. Failed accounts are not advanced and retry next run.
         raise RuntimeError("One or more monitored accounts failed: " + " | ".join(errors))
 
 def main() -> int:
