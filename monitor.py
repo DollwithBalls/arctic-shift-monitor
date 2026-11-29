@@ -223,10 +223,27 @@ def telegram_api(method: str, data: bytes, content_type: str) -> dict[str, Any]:
         raise RuntimeError("Telegram secrets are not configured")
     url = f"https://api.telegram.org/bot{BOT_TOKEN}/{method}"
     req = urllib.request.Request(url, data=data, headers={"Content-Type": content_type})
-    with urllib.request.urlopen(req, timeout=60) as response:
-        result = json.loads(response.read().decode("utf-8"))
+    try:
+        with urllib.request.urlopen(req, timeout=60) as response:
+            raw = response.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as exc:
+        # Telegram includes a useful JSON description (e.g. 'chat not found') in
+        # the response body. Surface that text, but never print the token/URL.
+        raw = exc.read(2000).decode("utf-8", "replace")
+        try:
+            detail = json.loads(raw).get("description", raw)
+        except (json.JSONDecodeError, AttributeError):
+            detail = raw or "no response body"
+        raise RuntimeError(f"Telegram {method} failed (HTTP {exc.code}): {detail}") from exc
+    except urllib.error.URLError as exc:
+        raise RuntimeError(f"Could not reach Telegram: {exc.reason}") from exc
+
+    try:
+        result = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(f"Telegram {method} returned invalid JSON") from exc
     if not result.get("ok"):
-        raise RuntimeError(f"Telegram API error: {result.get('description', 'unknown error')}")
+        raise RuntimeError(f"Telegram {method} failed: {result.get('description', 'unknown error')}")
     return result
 
 
@@ -288,7 +305,7 @@ def archive_post_media(post: dict[str, Any]) -> dict[str, Any] | None:
             log(f"Archived media {index}/{total} for post {post.get('id')} to Telegram.")
         except Exception as exc:
             errors.append(f"{type(exc).__name__}: {exc}")
-            log(f"Media archive failed for post {post.get('id')}, item {index}: {type(exc).__name__}")
+            log(f"Media archive failed for post {post.get('id')}, item {index}: {type(exc).__name__}: {str(exc)[:180]}")
     # Retry only when nothing was delivered. If part of a gallery succeeded,
     # don't resend already archived files on the next run.
     return {"saved": saved, "pending": bool(errors) and saved == 0, "errors": errors}
