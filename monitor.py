@@ -16,7 +16,24 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-USERNAME = os.getenv("REDDIT_USERNAME", "ilove_foxes000").strip()
+DEFAULT_USERNAME = "ilove_foxes000"
+USERNAME = os.getenv("REDDIT_USERNAME", DEFAULT_USERNAME).strip()
+
+
+def configured_usernames() -> list[str]:
+    """Read a comma-separated user list; retain compatibility with REDDIT_USERNAME."""
+    raw = os.getenv("REDDIT_USERNAMES", "").strip()
+    if not raw:
+        raw = os.getenv("REDDIT_USERNAME", DEFAULT_USERNAME)
+    usernames: list[str] = []
+    seen: set[str] = set()
+    for item in raw.split(","):
+        username = item.strip().lstrip("u/").strip()
+        key = username.casefold()
+        if username and key not in seen:
+            usernames.append(username)
+            seen.add(key)
+    return usernames
 RESULT_LIMIT = 5
 BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
 CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "").strip()
@@ -258,6 +275,20 @@ def send_telegram(message: str) -> None:
     telegram_api("sendMessage", body, f"multipart/form-data; boundary={boundary}")
 
 
+def send_telegram_photo(data: bytes, filename: str, caption: str, content_type: str) -> None:
+    """Send an image as a Telegram photo so it is visible inline with the post alert."""
+    boundary = "----ArcticShiftPhoto" + str(int(time.time() * 1000))
+    safe_name = re.sub(r"[^A-Za-z0-9_.-]", "_", filename)
+    parts = [
+        f"--{boundary}\r\nContent-Disposition: form-data; name=\"chat_id\"\r\n\r\n{CHAT_ID}\r\n".encode(),
+        (f"--{boundary}\r\nContent-Disposition: form-data; name=\"caption\"\r\n\r\n{caption[:1000]}\r\n").encode("utf-8"),
+        (f"--{boundary}\r\nContent-Disposition: form-data; name=\"photo\"; filename=\"{safe_name}\"\r\nContent-Type: {content_type}\r\n\r\n").encode(),
+        data,
+        f"\r\n--{boundary}--\r\n".encode(),
+    ]
+    telegram_api("sendPhoto", b"".join(parts), f"multipart/form-data; boundary={boundary}")
+
+
 def send_telegram_document(data: bytes, filename: str, caption: str) -> None:
     boundary = "----ArcticShiftFile" + str(int(time.time() * 1000))
     safe_name = re.sub(r"[^A-Za-z0-9_.-]", "_", filename)
@@ -276,7 +307,7 @@ def safe_post_name(post: dict[str, Any]) -> str:
     return f"reddit_{pid}"
 
 
-def archive_post_media(post: dict[str, Any]) -> dict[str, Any] | None:
+def archive_post_media(post: dict[str, Any], notification_caption: str = "") -> dict[str, Any] | None:
     # Arctic Shift can index the post before its media. Resolve the Reddit permalink JSON.
     urls = collect_media_urls(post)
     resolved = dict(post)
@@ -287,11 +318,12 @@ def archive_post_media(post: dict[str, Any]) -> dict[str, Any] | None:
             urls = collect_media_urls(resolved)
     if not urls:
         if media_likely_present(resolved):
-            return {"saved": 0, "pending": True, "errors": []}
+            return {"saved": 0, "pending": True, "errors": [], "notification_sent": False}
         return None
 
     saved = 0
     errors: list[str] = []
+    notification_sent = False
     base_name = safe_post_name(post)
     total = len(urls)
     for index, url in enumerate(urls, 1):
@@ -299,6 +331,18 @@ def archive_post_media(post: dict[str, Any]) -> dict[str, Any] | None:
             data, content_type, final_url = download_media(url)
             extension = EXTENSION_BY_TYPE.get(content_type) or mimetypes.guess_extension(content_type) or ".bin"
             filename = f"{base_name}_{index:02d}{extension}"
+
+            # Put the first image directly in the post notification as a Telegram photo.
+            # A separate document upload below preserves the downloaded original file.
+            if index == 1 and content_type.startswith("image/") and notification_caption:
+                if len(data) <= 10 * 1024 * 1024:
+                    try:
+                        send_telegram_photo(data, filename, notification_caption, content_type)
+                        notification_sent = True
+                    except Exception as exc:
+                        log(f"Inline photo send failed for post {post.get('id')}; will send text alert and archive as file: {type(exc).__name__}")
+
+            # Keep the full-resolution original in Telegram as a document.
             caption = f"u/{USERNAME} | {post.get('title') or 'Reddit post'} | media {index}/{total}\n{post_link(post)}"
             send_telegram_document(data, filename, caption)
             saved += 1
@@ -306,30 +350,62 @@ def archive_post_media(post: dict[str, Any]) -> dict[str, Any] | None:
         except Exception as exc:
             errors.append(f"{type(exc).__name__}: {exc}")
             log(f"Media archive failed for post {post.get('id')}, item {index}: {type(exc).__name__}: {str(exc)[:180]}")
-    # Retry only when nothing was delivered. If part of a gallery succeeded,
-    # don't resend already archived files on the next run.
-    return {"saved": saved, "pending": bool(errors) and saved == 0, "errors": errors}
-
+    return {
+        "saved": saved,
+        "pending": bool(errors) and saved == 0,
+        "errors": errors,
+        "notification_sent": notification_sent,
+    }
 
 def load_state() -> dict[str, Any]:
+    """Load per-user state, migrating the old single-user format automatically."""
     if not STATE_FILE.exists():
-        return {"initialized": False, "seen_ids": [], "pending_media": []}
+        return {"users": {}}
     try:
-        state = json.loads(STATE_FILE.read_text(encoding="utf-8"))
+        raw = json.loads(STATE_FILE.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
         raise RuntimeError(f"Could not read {STATE_FILE}: {exc}") from exc
-    if not isinstance(state, dict):
+    if not isinstance(raw, dict):
         raise RuntimeError("Monitor state is not a JSON object")
+
+    users = raw.get("users")
+    if isinstance(users, dict):
+        cleaned: dict[str, Any] = {}
+        for name, value in users.items():
+            if isinstance(value, dict):
+                cleaned[str(name).casefold()] = {
+                    "initialized": bool(value.get("initialized")),
+                    "seen_ids": [str(x) for x in value.get("seen_ids", []) if x],
+                    "pending_media": [x for x in value.get("pending_media", []) if isinstance(x, dict)],
+                }
+        return {"users": cleaned}
+
+    # Older builds stored one global initialized/seen_ids/pending_media set.
+    # Preserve it for the original monitored account so no baseline is lost.
+    legacy = {
+        "initialized": bool(raw.get("initialized")),
+        "seen_ids": [str(x) for x in raw.get("seen_ids", []) if x],
+        "pending_media": [x for x in raw.get("pending_media", []) if isinstance(x, dict)],
+    }
+    return {"users": {DEFAULT_USERNAME.casefold(): legacy}}
+
+
+def load_user_state(root: dict[str, Any], username: str) -> dict[str, Any]:
+    users = root.setdefault("users", {})
+    key = username.casefold()
+    value = users.get(key, {})
+    if not isinstance(value, dict):
+        value = {}
     return {
-        "initialized": bool(state.get("initialized")),
-        "seen_ids": [str(x) for x in state.get("seen_ids", []) if x],
-        "pending_media": [x for x in state.get("pending_media", []) if isinstance(x, dict)],
+        "initialized": bool(value.get("initialized")),
+        "seen_ids": [str(x) for x in value.get("seen_ids", []) if x],
+        "pending_media": [x for x in value.get("pending_media", []) if isinstance(x, dict)],
     }
 
 
-def save_state(state: dict[str, Any]) -> None:
-    STATE_FILE.write_text(json.dumps(state, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-
+def save_user_state(root: dict[str, Any], username: str, state: dict[str, Any]) -> None:
+    root.setdefault("users", {})[username.casefold()] = state
+    STATE_FILE.write_text(json.dumps(root, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
 def format_post_time(post: dict[str, Any]) -> str:
     try:
@@ -371,78 +447,100 @@ def process_pending(state: dict[str, Any], latest: list[dict[str, Any]]) -> None
         if now - int(item.get("queued_at", now)) > MEDIA_RETRY_HOURS * 3600:
             log(f"Media retry window expired for post {pid}.")
             continue
-        result = archive_post_media(post)
+        recovered_caption = (
+            f"Media recovered for a previously detected post by u/{USERNAME}\n"
+            f"{post.get('title') or '(No title)'}\n{post_link(post)}"
+        )
+        result = archive_post_media(post, notification_caption=recovered_caption)
         if result and result.get("saved", 0) > 0 and not result.get("pending"):
-            send_telegram(f"Media archive completed for a previously detected post.\n{post.get('title') or '(No title)'}\n{post_link(post)}\nSaved {result['saved']} file(s) to this Telegram archive.")
-        elif result and result.get("pending"):
-            still_pending.append(item)
-        elif result and result.get("errors"):
+            if not result.get("notification_sent"):
+                send_telegram(
+                    f"Media archive completed for a previously detected post by u/{USERNAME}.\n"
+                    f"{post.get('title') or '(No title)'}\n{post_link(post)}\n"
+                    f"Saved {result['saved']} file(s) to this Telegram archive."
+                )
+        elif result and (result.get("pending") or result.get("errors")):
             still_pending.append(item)
         else:
             log(f"No supported Reddit-hosted media found for pending post {pid}.")
     state["pending_media"] = still_pending
 
-
 def run_monitor() -> None:
-    state = load_state()
-    posts = fetch_latest_posts()
-    ids = [str(p["id"]) for p in posts]
+    global USERNAME
+    usernames = configured_usernames()
+    if not usernames:
+        raise RuntimeError("No Reddit usernames configured. Set REDDIT_USERNAMES.")
 
-    if not state["initialized"]:
-        state["initialized"] = True
-        state["seen_ids"] = ids
-        save_state(state)
-        send_telegram(
-            f"Arctic Shift monitor is active for u/{USERNAME}.\n"
-            "Baseline saved: existing posts will not trigger alerts.\n"
-            "Checking the newest five posts every 10 minutes. New Reddit-hosted media will be sent here as files."
-        )
-        log(f"Initial baseline saved for {len(posts)} post(s).")
-        return
+    root_state = load_state()
+    errors: list[str] = []
+    for username in usernames:
+        USERNAME = username
+        try:
+            state = load_user_state(root_state, username)
+            posts = fetch_latest_posts()
+            ids = [str(p["id"]) for p in posts]
 
-    process_pending(state, posts)
-    known = set(state["seen_ids"])
-    new_posts = [p for p in posts if str(p["id"]) not in known]
-    new_posts.reverse()
+            if not state["initialized"]:
+                state["initialized"] = True
+                state["seen_ids"] = ids
+                save_user_state(root_state, username, state)
+                send_telegram(
+                    f"Arctic Shift monitor is active for u/{USERNAME}.\n"
+                    "Baseline saved: existing posts will not trigger alerts.\n"
+                    "Checking the newest five posts every 10 minutes. New Reddit-hosted media will be sent here."
+                )
+                log(f"Initial baseline saved for u/{USERNAME}: {len(posts)} post(s).")
+                continue
 
-    for post in new_posts:
-        media_result = archive_post_media(post)
-        if media_result and media_result.get("pending"):
-            queue_pending(state, post)
+            process_pending(state, posts)
+            known = set(state["seen_ids"])
+            new_posts = [p for p in posts if str(p["id"]) not in known]
+            new_posts.reverse()
 
-        message = (
-            f"New Reddit post by u/{USERNAME}\n"
-            f"r/{post.get('subreddit') or 'unknown'}\n"
-            f"{post.get('title') or '(No title)'}\n"
-            f"Posted: {format_post_time(post)}\n{post_link(post)}"
-        )
-        if media_result and media_result.get("saved", 0) > 0:
-            message += f"\n\nArchived {media_result['saved']} media file(s) in this Telegram channel."
-        elif media_result and media_result.get("pending"):
-            message += "\n\nReddit media is not available yet; it will be retried on future checks for up to 24 hours."
-        elif media_result and media_result.get("errors"):
-            message += f"\n\nMedia archiving issue: {media_result['errors'][0]}"
-        else:
-            message += "\n\nNo Reddit-hosted media was detected."
-        send_telegram(message)
-        log(f"New post detected: {post.get('id')}")
+            for post in new_posts:
+                message = (
+                    f"New Reddit post by u/{USERNAME}\n"
+                    f"r/{post.get('subreddit') or 'unknown'}\n"
+                    f"{post.get('title') or '(No title)'}\n"
+                    f"Posted: {format_post_time(post)}\n{post_link(post)}"
+                )
+                media_result = archive_post_media(post, notification_caption=message)
+                if media_result and media_result.get("pending"):
+                    queue_pending(state, post)
 
-    combined = ids + state["seen_ids"]
-    deduped: list[str] = []
-    for pid in combined:
-        if pid not in deduped:
-            deduped.append(pid)
-        if len(deduped) >= 50:
-            break
-    state["seen_ids"] = deduped
-    save_state(state)
-    if not new_posts:
-        log(f"No new posts; checked {len(posts)} result(s).")
+                if not (media_result and media_result.get("notification_sent")):
+                    if media_result and media_result.get("saved", 0) > 0:
+                        message += f"\n\nArchived {media_result['saved']} media file(s) in this Telegram channel."
+                    elif media_result and media_result.get("pending"):
+                        message += "\n\nReddit media is not available yet; it will be retried on future checks for up to 24 hours."
+                    elif media_result and media_result.get("errors"):
+                        message += f"\n\nMedia archiving issue: {media_result['errors'][0]}"
+                    else:
+                        message += "\n\nNo Reddit-hosted media was detected."
+                    send_telegram(message)
+                log(f"New post detected for u/{USERNAME}: {post.get('id')}")
 
+            combined = ids + state["seen_ids"]
+            deduped: list[str] = []
+            for pid in combined:
+                if pid not in deduped:
+                    deduped.append(pid)
+                if len(deduped) >= 50:
+                    break
+            state["seen_ids"] = deduped
+            save_user_state(root_state, username, state)
+            if not new_posts:
+                log(f"No new posts for u/{USERNAME}; checked {len(posts)} result(s).")
+        except Exception as exc:
+            errors.append(f"u/{username}: {type(exc).__name__}: {exc}")
+            log(f"Monitoring failed for u/{username}: {type(exc).__name__}: {str(exc)[:250]}")
+
+    if errors:
+        raise RuntimeError("One or more monitored accounts failed: " + " | ".join(errors))
 
 def main() -> int:
-    if not USERNAME:
-        log("REDDIT_USERNAME is empty")
+    if not configured_usernames():
+        log("REDDIT_USERNAMES is empty")
         return 2
     if not BOT_TOKEN or not CHAT_ID:
         log("Set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID in GitHub Actions Secrets first.")
