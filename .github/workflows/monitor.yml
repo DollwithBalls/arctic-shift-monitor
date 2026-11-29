@@ -3,7 +3,7 @@ name: Arctic Shift Monitor
 on:
   schedule:
     # Every 10 minutes, offset from the hour to reduce schedule congestion.
-    - cron: '5,15,25,35,45,55 * * * *'
+   - cron: '7,17,27,37,47,57 * * * *'
   workflow_dispatch:
 
 permissions:
