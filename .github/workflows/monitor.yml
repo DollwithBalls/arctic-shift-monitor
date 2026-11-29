@@ -1,9 +1,6 @@
 name: Arctic Shift Monitor
 
 on:
-  schedule:
-    # Every 10 minutes, offset from the hour to reduce schedule congestion.
-   - cron: '7,17,27,37,47,57 * * * *'
   workflow_dispatch:
 
 permissions:
@@ -16,29 +13,38 @@ concurrency:
 jobs:
   monitor:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 15
     steps:
       - name: Check out repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@v4
         with:
           persist-credentials: true
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
 
       - name: Run monitor
         env:
           REDDIT_USERNAMES: "ilove_foxes000,Moonn2002,Strange-Sprinkles-72,FullPotato6944,Dollwithballs"
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-        run: python3 monitor.py
+        run: python monitor.py
 
       - name: Save monitoring state
         if: always()
         run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add monitor_state.json
-          if git diff --cached --quiet; then
-            echo "No state changes to save."
+          if [ -f monitor_state.json ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add monitor_state.json
+            if git diff --cached --quiet; then
+              echo "No state changes to save."
+            else
+              git commit -m "Update monitor state [skip ci]"
+              git push
+            fi
           else
-            git commit -m "Update monitor state [skip ci]"
-            git push
+            echo "No monitor_state.json file was created; nothing to save."
           fi
