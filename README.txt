@@ -1,8 +1,7 @@
 ARCTIC SHIFT MONITOR — GITHUB ACTIONS EDITION
 ============================================
 
-This package checks the newest five Arctic Shift posts for u/ilove_foxes000
-on a 10-minute schedule. New post alerts and accessible Reddit-hosted media
+This package checks the newest five Arctic Shift posts. New post alerts and accessible Reddit-hosted media
 are sent to a Telegram chat/channel. The monitor state is saved back to this
 repository so it survives between GitHub Actions runs.
 
