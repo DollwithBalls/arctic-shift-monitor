@@ -27,7 +27,7 @@ jobs:
 
       - name: Run monitor
         env:
-          REDDIT_USERNAMES: "ilove_foxes000,Moonn2002,Strange-Sprinkles-72,FullPotato6944,Dollwithballs,coco-potatoo"
+          REDDIT_USERNAMES: "ilove_foxes000,Moonn2002,Strange-Sprinkles-72,FullPotato6944,Dollwithballs,coco-potatoo,Soft_Technician_8068,neomeowzer"
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: python monitor.py
