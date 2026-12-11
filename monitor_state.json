@@ -76,21 +76,7 @@
         "1xwhsdj",
         "1xuyc81"
       ],
-      "pending_media": [
-        {
-          "post_id": "1yhqffy",
-          "created_utc": 1796928760,
-          "title": "Rate my collection. Started 3 months ago",
-          "subreddit": "PakistanFragrances",
-          "permalink": "/r/PakistanFragrances/comments/1yhqffy/rate_my_collection_started_3_months_ago/",
-          "url": "https://www.reddit.com/gallery/1yhq4nn",
-          "url_overridden_by_dest": "https://www.reddit.com/gallery/1yhq4nn",
-          "post_hint": "link",
-          "is_gallery": null,
-          "is_video": false,
-          "queued_at": 1796929066
-        }
-      ]
+      "pending_media": []
     },
     "coco-potatoo": {
       "initialized": true,
